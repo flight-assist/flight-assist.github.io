@@ -311,6 +311,10 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
 .saved{margin-top:18px}
 .saved ul{list-style:none;padding:0 4px 0 0;margin:8px 0 0;display:flex;flex-direction:column;gap:6px;max-height:340px;overflow:auto}
 .listfind{width:100%;margin-top:8px}
+.findrow{display:flex;gap:8px}.findrow input{flex:1;min-width:0}
+.fplist{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:8px}
+.fplist li{display:flex;align-items:center;gap:12px;justify-content:space-between;border:1px solid var(--line,#2c3a33);border-radius:12px;padding:10px 12px}
+.fplist .fpcs{font-weight:700}.fplist .fpsub{font-size:13px;opacity:.75;margin-top:2px}
 .hist{max-height:460px;overflow:auto;padding-right:4px!important}
 .saved li{display:flex;justify-content:space-between;align-items:center;gap:8px;border:1px solid var(--line);border-radius:6px;padding:6px 8px 6px 10px;font:500 13px var(--f-mono)}
 .saved li span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -495,6 +499,15 @@ footer{margin-top:22px;color:var(--muted);font-size:.78rem}
 
   <div class="grid" id="planView">
     <form class="panel" id="form" autocomplete="off">
+      <div class="section" id="findSec">
+        <h2>Find a player's flight plan</h2>
+        <div class="findrow">
+          <input id="fpFind" type="search" maxlength="30" placeholder="Roblox username or callsign">
+          <button type="button" class="btn primary" id="fpGo">Find</button>
+        </div>
+        <p class="hint" id="fpMsg" style="margin:8px 0 0">Type someone's Roblox name or callsign to load the plan they filed in game, then see what they need to say to ATC.</p>
+        <ul class="fplist" id="fpList"></ul>
+      </div>
       <div class="section">
         <h2>Flight</h2>
         <div class="row">
@@ -2444,6 +2457,85 @@ $("wp").addEventListener("keydown",e=>{ if(e.key==="Enter"){ e.preventDefault();
 $("form").addEventListener("submit",e=>e.preventDefault());
 $("copyBtn").onclick=()=>copy(planText(),"Plan copied.");
 $("copyRte").onclick=()=>copy(routeString(),"Route copied.");
+
+/* ---- find another player's filed flight plan (24data relay /fpls) ---- */
+function acFromCode(c){
+  c=String(c||"").toUpperCase().replace(/[^A-Z0-9]/g,"");
+  const by=n=>AIRCRAFT.find(a=>a===n);
+  let m;
+  if((m=c.match(/^B7(\d)/))) return by("Boeing 7"+m[1]+"7");
+  if(/^(A19|A2[01]|A32)/.test(c)) return by("Airbus A320");
+  if(/^(BCS|A22)/.test(c)) return by("Airbus A220");
+  if((m=c.match(/^A3([3-8])/))) return by("Airbus A3"+m[1]+"0");
+  if(/^E(1[79]|7)/.test(c)) return by("Embraer E190");
+  if(/^CRJ/.test(c)) return by("Bombardier CRJ700");
+  if(/^DH8|^Q4/.test(c)) return by("Bombardier Q400");
+  if(/^AT[47]/.test(c)) return by("ATR-72");
+  if(/^MD1/.test(c)) return by("McDonnell Douglas MD-11");
+  if(/^MD9/.test(c)) return by("McDonnell Douglas MD-90");
+  if(/^C17[0-9]|^C172/.test(c)) return by("Cessna 172");
+  if(/^C18/.test(c)) return by("Cessna 182");
+  if(/^C20[0-9]/.test(c)) return by("Cessna Caravan");
+  if(/^P28/.test(c)) return by("Piper PA-28");
+  if(/^J3|^CUB/.test(c)) return by("Piper Cub");
+  if(/^DHC6|^DH6/.test(c)) return by("DHC-6 Twin Otter");
+  if(/^CONC/.test(c)) return by("Concorde");
+  if(/^SF50/.test(c)) return by("Cirrus Vision SF50");
+  return AIRCRAFT.find(a=>cmdAircraft(a).toUpperCase().replace(/[^A-Z0-9]/g,"")===c)||null;
+}
+async function fpFetch(){
+  const out=[];
+  for(const [path,srv] of [["/fpls","main"],["/fpls/event","event"]]){
+    try{ const r=await fetch("https://ws.awdevsoftware.org"+path,{cache:"no-store"}); if(r.ok){ const a=await r.json(); if(Array.isArray(a)) a.forEach(f=>out.push(Object.assign({srv},f))); } }catch(e){}
+  }
+  return out;
+}
+function fpToPlan(f){
+  const rules=/VFR/i.test(f.flightrules)?"VFR":"IFR";
+  let lvl=String(f.flightlevel||"").replace(/[^0-9]/g,"");
+  if(rules==="VFR" && lvl && +lvl<100) lvl=String(+lvl*100);
+  if(rules==="IFR" && lvl) lvl=lvl.padStart(3,"0");
+  const rte=String(f.route||"").trim();
+  const own=!rte || /^(n\/?a|none|-+|gps( direct)?|direct|own nav(igation)?)$/i.test(rte);
+  return { callsign:f.realcallsign||f.callsign||"", incs:f.callsign||"", roblox:f.robloxName||"", ownNav:own,
+    aircraft:acFromCode(f.aircraft)||"Airbus A320", rules, dep:f.departing||"", arr:f.arriving||"", sid:"", star:"",
+    wps:own?[]:[rte], level:lvl };
+}
+async function fpSearch(){
+  const q=$("fpFind").value.trim().toLowerCase(), ul=$("fpList"), msg=$("fpMsg"); ul.innerHTML="";
+  if(!q){ msg.textContent="Type a Roblox username or callsign first."; return; }
+  msg.textContent="Looking for "+$("fpFind").value.trim()+"…";
+  const all=await fpFetch();
+  if(!all.length){ msg.textContent="Couldn't reach the live game data just now. Try again in a moment."; return; }
+  const norm=t=>String(t||"").toLowerCase().replace(/[\s-]/g,"");
+  const qn=norm(q);
+  let hits=all.filter(f=>norm(f.robloxName)===qn||norm(f.callsign)===qn||norm(f.realcallsign)===qn);
+  if(!hits.length) hits=all.filter(f=>[f.robloxName,f.callsign,f.realcallsign].some(t=>norm(t).includes(qn)));
+  hits.sort((a,b)=>(b.filedAt||0)-(a.filedAt||0));
+  if(!hits.length){ msg.textContent="No filed flight plan found for \""+$("fpFind").value.trim()+"\". They need to file one in game first, and plans only show while that player is in the server."; return; }
+  msg.textContent=hits.length===1?"Found 1 flight plan.":"Found "+hits.length+" flight plans. Pick one.";
+  hits.slice(0,8).forEach(f=>{
+    const li=document.createElement("li"), info=document.createElement("div");
+    const a=document.createElement("div"); a.className="fpcs"; a.textContent=(f.realcallsign||f.callsign||"?")+"  "+(f.departing||"?")+" → "+(f.arriving||"?");
+    const b=document.createElement("div"); b.className="fpsub";
+    const mins=f.filedAt?Math.max(0,Math.round((Date.now()-f.filedAt)/60000)):null;
+    b.textContent=[f.robloxName,f.aircraft,f.flightrules,f.flightlevel?(/VFR/i.test(f.flightrules)?f.flightlevel:"FL"+f.flightlevel):"",f.srv==="event"?"event server":"",mins!=null?(mins<1?"filed just now":"filed "+mins+" min ago"):""].filter(Boolean).join(" · ");
+    info.append(a,b);
+    const go=document.createElement("button"); go.type="button"; go.className="btn primary"; go.textContent="Load";
+    go.onclick=()=>{
+      if(COPILOT){ toast("Copilot view can't load another plan."); return; }
+      const cur=snapshot();
+      if((cur.callsign||cur.incs) && (cur.callsign!==(f.realcallsign||f.callsign))){ const o=store(); o.saved=o.saved||[]; if(!o.saved.some(s=>JSON.stringify(s)===JSON.stringify(cur))){ o.saved.unshift(cur); persist(o); renderSaved(); } }
+      load(fpToPlan(f)); if(!$("level").value){ fillLevels(); update(); } saveDraft();
+      radio={f:{},done:[]}; saveRadio(); try{ atisFill(true); levelFill(); updateSide(); renderAtc(); }catch(e){}
+      location.hash="#atc";
+      toast("Loaded "+(f.realcallsign||f.callsign)+"'s plan"+((cur.callsign||cur.incs)?". Your own plan is in Saved plans.":"."));
+    };
+    li.append(info,go); ul.append(li);
+  });
+}
+$("fpGo").addEventListener("click",fpSearch);
+$("fpFind").addEventListener("keydown",e=>{ if(e.key==="Enter"){ e.preventDefault(); fpSearch(); } });
 $("saveBtn").onclick=()=>{ const o=store(); o.saved=o.saved||[]; o.saved.unshift(snapshot()); persist(o); renderSaved(); toast("Saved."); };
 $("resetBtn").onclick=()=>{ load({rules:"IFR",aircraft:"Airbus A320"}); toast("Form cleared."); };
 route();
