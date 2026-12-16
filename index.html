@@ -2460,7 +2460,8 @@ $("copyRte").onclick=()=>copy(routeString(),"Route copied.");
 
 /* ---- find another player's filed flight plan (24data relay /fpls) ---- */
 function acFromCode(c){
-  c=String(c||"").toUpperCase().replace(/[^A-Z0-9]/g,"");
+  const raw=String(c||"").trim(); const exact=AIRCRAFT.find(a=>a.toLowerCase()===raw.toLowerCase()); if(exact) return exact;
+  c=raw.toUpperCase().replace(/[^A-Z0-9]/g,"");
   const by=n=>AIRCRAFT.find(a=>a===n);
   let m;
   if((m=c.match(/^B7(\d)/))) return by("Boeing 7"+m[1]+"7");
@@ -2481,7 +2482,8 @@ function acFromCode(c){
   if(/^DHC6|^DH6/.test(c)) return by("DHC-6 Twin Otter");
   if(/^CONC/.test(c)) return by("Concorde");
   if(/^SF50/.test(c)) return by("Cirrus Vision SF50");
-  return AIRCRAFT.find(a=>cmdAircraft(a).toUpperCase().replace(/[^A-Z0-9]/g,"")===c)||null;
+  const nz=t=>t.toUpperCase().replace(/[^A-Z0-9]/g,"");
+  return AIRCRAFT.find(a=>nz(cmdAircraft(a))===c||nz(a)===c)||AIRCRAFT.find(a=>c.length>=3&&(nz(a).includes(c)||c.includes(nz(cmdAircraft(a)))))||null;
 }
 async function fpFetch(){
   const out=[];
